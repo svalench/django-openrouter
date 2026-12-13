@@ -249,7 +249,7 @@ Async: `astream("chat", messages=...)` / `AsyncOpenRouterClient("chat").stream(.
 
 ## Agent runs
 
-After upgrading to 0.8.0 run `python manage.py migrate django_openrouter` before starting workers. Existing applications can keep calling `chat`, `stream` and `transcribe` without creating runs.
+After upgrading to 0.8.0 run `python manage.py migrate django_openrouter` before starting workers. A worker that only uses the Python API can omit `django.contrib.admin`. Existing applications can keep calling `chat`, `stream` and `transcribe` without creating runs.
 
 Enclose one complete task in a run. Keep the scope open until all children have finished and the stream is consumed. The database log backend is required. The session identifier on a run stays local. Use `bound_session` separately to send a session identifier to OpenRouter.
 
