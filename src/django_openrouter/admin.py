@@ -34,6 +34,7 @@ from django_openrouter.dashboard import (
 )
 from django_openrouter.exceptions import ConfigurationError, OpenRouterError
 from django_openrouter.models import (
+    AgentRun,
     OpenRouterModel,
     OpenRouterSettings,
     ProfileKind,
@@ -158,7 +159,9 @@ class OpenRouterAutocompleteJsonView(AutocompleteJsonView):
             if kind == ProfileKind.TRANSCRIPTION:
                 qs = qs.filter(transcription_model_q())
             elif kind == ProfileKind.CHAT:
-                qs = qs.exclude(transcription_model_q())
+                qs = qs.exclude(transcription_model_q()).exclude(modality__contains="embedding")
+            elif kind == ProfileKind.EMBEDDING:
+                qs = qs.filter(modality__contains="embedding")
         return qs
 
 
@@ -351,7 +354,9 @@ class UsageProfileFallbackInline(admin.TabularInline):
 def _chain_model_matches(profile: UsageProfile, model: OpenRouterModel) -> bool:
     if profile.kind == ProfileKind.TRANSCRIPTION:
         return model.is_transcription
-    return not model.is_transcription
+    if profile.kind == ProfileKind.EMBEDDING:
+        return model.is_embedding
+    return not model.is_transcription and not model.is_embedding
 
 
 class UsageProfileForm(ModelForm):
@@ -367,6 +372,17 @@ class UsageProfileForm(ModelForm):
             "temperature",
             "request_timeout",
             "total_timeout",
+            "max_run_requests",
+            "max_run_attempts",
+            "max_run_cost_usd",
+            "max_run_tokens",
+            "max_run_duration",
+            "max_tool_calls",
+            "required_capabilities",
+            "min_context_length",
+            "max_embedding_inputs",
+            "max_embedding_chars",
+            "embedding_dimensions",
             "max_requests_per_day",
             "max_requests_per_month",
             "budget_usd_per_day",
@@ -436,6 +452,27 @@ def _format_usd(amount: Decimal) -> str:
 @admin.register(UsageProfile)
 class UsageProfileAdmin(admin.ModelAdmin):
     form = UsageProfileForm
+    actions = ("probe_compatibility",)
+
+    @admin.action(
+        description=_("Test one single-model profile (up to 6 billable calls plus retries)"),
+        permissions=["change"],
+    )
+    def probe_compatibility(self, request: HttpRequest, queryset: QuerySet[UsageProfile]) -> None:
+        from .capabilities import probe_profile
+
+        if queryset.count() != 1:
+            self.message_user(request, _("Select exactly one profile."), level=messages.ERROR)
+            return
+        try:
+            checks = probe_profile(queryset.get())
+        except OpenRouterError as exc:
+            self.message_user(request, str(exc), level=messages.ERROR)
+            return
+        self.message_user(
+            request, ", ".join(f"{key}: {'OK' if ok else '—'}" for key, ok in checks.items())
+        )
+
     inlines = (UsageProfileFallbackInline,)
     empty_value_display = "—"
     list_display = (
@@ -820,6 +857,7 @@ class RequestLogAdmin(admin.ModelAdmin):
         "profile",
         "model",
         "session_id",
+        "run",
         "session_calls_link",
         "trace_id",
         "trace_calls_link",
@@ -838,6 +876,7 @@ class RequestLogAdmin(admin.ModelAdmin):
         "session_id",
         "trace_id",
         "metadata_display",
+        "run",
         "session_calls_link",
         "trace_calls_link",
         "status_code",
@@ -1028,3 +1067,88 @@ def _with_dashboard_link(
 
 
 install_dashboard_index_link()
+
+
+@admin.register(AgentRun)
+class AgentRunAdmin(admin.ModelAdmin):
+    list_display = (
+        "started_at",
+        "feature",
+        "harness",
+        "username",
+        "profile",
+        "status",
+        "requests",
+        "attempt_count",
+        "tool_calls",
+        "tokens",
+        "cost",
+        "reserved",
+        "duration",
+        "logs",
+    )
+    search_fields = ("=id", "username", "session_id", "feature", "harness")
+    list_filter = ("status", "profile", "harness", "started_at")
+    list_select_related = ("profile",)
+    actions = ("cancel_selected",)
+
+    def get_queryset(self, request: HttpRequest) -> QuerySet[AgentRun]:
+        from django.db.models import Q
+
+        return (
+            super()
+            .get_queryset(request)
+            .annotate(
+                attempt_count=Count("attempts"),
+                tokens=Sum(
+                    F("attempts__prompt_tokens") + F("attempts__completion_tokens"), default=0
+                ),
+                cost=Sum("attempts__cost_usd", filter=Q(attempts__status_code=200), default=0),
+                reserved=Sum(
+                    "attempts__cost_usd", filter=~Q(attempts__status_code=200), default=0
+                ),
+            )
+        )
+
+    @admin.display(description=_("Attempts"))
+    def attempt_count(self, obj: Any) -> int:
+        return int(obj.attempt_count)
+
+    @admin.display(description=_("Tokens"))
+    def tokens(self, obj: Any) -> int:
+        return int(obj.tokens)
+
+    @admin.display(description=_("Cost (USD)"))
+    def cost(self, obj: Any) -> str:
+        return str(obj.cost)
+
+    @admin.display(description=_("Reserved (USD)"))
+    def reserved(self, obj: Any) -> str:
+        return str(obj.reserved)
+
+    @admin.display(description=_("Seconds"))
+    def duration(self, obj: AgentRun) -> str:
+        from django.utils import timezone
+
+        return f"{((obj.finished_at or timezone.now()) - obj.started_at).total_seconds():.2f}"
+
+    @admin.display(description=_("Requests"))
+    def logs(self, obj: AgentRun) -> str:
+        url = reverse("admin:django_openrouter_requestlog_changelist")
+        return format_html('<a href="{}?run__id__exact={}">{}</a>', url, obj.pk, _("View"))
+
+    @admin.action(description=_("Cancel selected runs"), permissions=["change"])
+    def cancel_selected(self, request: HttpRequest, queryset: QuerySet[AgentRun]) -> None:
+        from .runs import cancel_run
+
+        for pk in queryset.values_list("pk", flat=True):
+            cancel_run(pk)
+
+    def has_add_permission(self, request: HttpRequest) -> bool:
+        return False
+
+    def has_delete_permission(self, request: HttpRequest, obj: AgentRun | None = None) -> bool:
+        return False
+
+    def has_change_permission(self, request: HttpRequest, obj: AgentRun | None = None) -> bool:
+        return obj is None and super().has_change_permission(request, obj)

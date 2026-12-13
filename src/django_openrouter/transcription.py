@@ -238,7 +238,10 @@ def _prepare_call(
     usage_profile = _load_transcription_profile(cfg, profile_name)
     note_profile(usage_profile.name)
     check_limits(usage_profile)
+    from .runs import start_request
+
     chain = _transcription_chain(usage_profile, model)
+    start_request()
     if chain:
         note_request_model(chain[0].model_id)
     raw, resolved_name, resolved_type = _coerce_audio(audio, filename, content_type)
@@ -509,7 +512,9 @@ def _parse_transcription(
 
 def _reservation_cost(profile: UsageProfile, model: OpenRouterModel) -> Decimal | None:
     has_budget = profile.budget_usd_per_day is not None or profile.budget_usd_per_month is not None
-    if not has_budget:
+    from .runs import budgeted_run
+
+    if not has_budget and not budgeted_run():
         return None
     return maximum_transcription_cost(model, max_audio_seconds=profile.max_audio_seconds)
 

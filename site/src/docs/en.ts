@@ -4,7 +4,7 @@ export const en: DocsContent = {
   meta: {
     name: 'django-openrouter',
     tagline: 'OpenRouter for Django — models, profiles, budgets and request logs managed via the admin',
-    version: '0.7.1',
+    version: '0.8.0',
     github: 'https://github.com/svalench/django-openrouter',
     pypi: 'https://pypi.org/project/django-openrouter/',
   },
@@ -375,6 +375,7 @@ async for chunk in astream("chat", messages=[{"role": "user", "content": "Hello"
       title: 'Pydantic AI',
       lead: 'Optional adapter: a Pydantic AI agent calls OpenRouter through a usage profile. The model chain, budgets, rate limits, kill switch and request log stay in django-openrouter.',
       blocks: [
+        { type: 'callout', kind: 'info', text: "Run `python manage.py migrate django_openrouter` after upgrading to 0.8.0. Use `agent_run` or `aagent_run` to group requests and set limits per task in admin. Add `run_hooks()` to count tool executions. Enable embedding models with `sync_models --embeddings`." },
         {
           type: 'p',
           text: 'Install the extra: `pip install "django-openrouter[pydantic-ai]"`. It installs `pydantic-ai-slim` 2.64+, not the `pydantic-ai` meta-package. The adapter does not import the OpenAI SDK, so the extra does not pull `openai` and still resolves when the project pins `openai<2`. Importing `django_openrouter` does not import Pydantic AI. The class is `django_openrouter.integrations.pydantic_ai.OpenRouterProfileModel`. Without the extra that import raises `ImportError` and names the extra.',

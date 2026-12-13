@@ -62,6 +62,12 @@ from django_openrouter.models import (
     UsageProfile,
 )
 from django_openrouter.rules import assert_model_allowed, check_limits, reserve_request
+from django_openrouter.runs import (
+    budgeted_run,
+    remaining_seconds,
+    run_requires_tokens,
+    start_request,
+)
 from django_openrouter.tracing import (
     note_first_token,
     note_profile,
@@ -454,6 +460,15 @@ def _build_result(
     # Без usage резерв бюджета нельзя закрыть фактической суммой — оставляем его pending.
     if (
         require_usage
+        and run_requires_tokens()
+        and any(
+            type(usage.get(key)) is not int or usage[key] < 0
+            for key in ("prompt_tokens", "completion_tokens")
+        )
+    ):
+        raise _UsageMissing("Agent token limits require complete usage.")
+    if (
+        require_usage
         and has_active_budget_reservation()
         and not ("cost" in usage or ("prompt_tokens" in usage and "completion_tokens" in usage))
     ):
@@ -716,6 +731,9 @@ def _resolve_call_clock(
             profile.request_timeout if profile.request_timeout is not None else cfg.request_timeout
         )
     total_s = None if chosen is None else _positive_seconds(chosen, "total_timeout")
+    remaining = remaining_seconds()
+    if remaining is not None:
+        total_s = min(total_s, remaining) if total_s is not None else remaining
     deadline_at = None if total_s is None else time.monotonic() + total_s
     return _CallClock(
         idle_s=_positive_seconds(idle, "request_timeout"),
@@ -1052,6 +1070,8 @@ def _prepare(
         )
     snapshot = _resolve_profile(cfg, profile_name)
     profile = UsageProfile.objects.select_related("model").get(pk=snapshot.pk)
+    if profile.kind == ProfileKind.EMBEDDING:
+        raise ConfigurationError("Embedding profiles require embed() or aembed().")
     if profile.kind != ProfileKind.CHAT:
         raise ConfigurationError(
             _("Profile %(name)r is a %(kind)s profile; use transcribe() for speech-to-text.")
@@ -1061,6 +1081,7 @@ def _prepare(
     check_limits(profile)
     clock = _resolve_call_clock(overrides, profile, cfg)
     chain = _allowed_models(profile, _model_chain(profile, overrides))
+    start_request()
     if chain:
         note_request_model(chain[0].model_id)
     return cfg, profile, chain, clock
@@ -1071,7 +1092,8 @@ def _activate_reservation(profile: UsageProfile, reservation: RequestLog | None)
     set_active_reservation(
         reservation.pk if reservation is not None else None,
         budgeted=profile.budget_usd_per_day is not None
-        or profile.budget_usd_per_month is not None,
+        or profile.budget_usd_per_month is not None
+        or budgeted_run(),
     )
 
 

@@ -247,6 +247,102 @@ Async: `astream("chat", messages=...)` / `AsyncOpenRouterClient("chat").stream(.
 
 **Max parallel requests** (default 10, `0` = unlimited) caps concurrent HTTP calls to OpenRouter in the current process — both `chat()` and `stream()`, sync and async.
 
+## Agent runs
+
+After upgrading to 0.8.0 run `python manage.py migrate django_openrouter` before starting workers. Existing applications can keep calling `chat`, `stream` and `transcribe` without creating runs.
+
+Enclose one complete task in a run. Keep the scope open until all children have finished and the stream is consumed. The database log backend is required. The session identifier on a run stays local. Use `bound_session` separately to send a session identifier to OpenRouter.
+
+```python
+from django_openrouter import agent_run, chat, record_tool_call
+
+with agent_run("chat", feature="support", harness="custom", session_id="case-42") as run:
+    record_tool_call()  # Reserve a slot immediately before a local tool executes.
+    state = lookup_case("case-42")  # Your authorized application function
+    reply = chat("chat", messages=[{"role": "user", "content": state}])
+
+print(run.pk, run.status, run.requests, run.usage())
+```
+
+For async code use `async with aagent_run(...)`, `await arecord_tool_call()` and `await achat(...)`. Use `sync_to_async(run.usage)()` with `await` to read aggregates in an async context. Nested scopes are rejected. Child asyncio tasks inherit the context. For another thread or worker use `django_openrouter.runs.bind_run(run_id, profile=..., username=...)` after checking authorization in your application. Only the original scope closes the run. The counters and status on the yielded instance refresh when the scope exits.
+
+### Run limits
+
+Configure these optional fields on the profile passed to `agent_run`. Calls to other profiles inside the scope, such as a retrieval tool's embeddings, retain their own daily and monthly limits and also count against the parent run.
+
+| Field | Enforcement |
+| --- | --- |
+| `max_run_requests` | Logical model calls, including a call later rejected during reservation |
+| `max_run_attempts` | Reservations for individual HTTP attempts, including retries and fallback |
+| `max_run_cost_usd` | Conservative reservation before each attempt, under database row locks |
+| `max_run_tokens` | Checks reported token usage before further attempts and rejects an overrun when the scope exits. A final response or concurrent calls can exceed this threshold before usage arrives. |
+| `max_tool_calls` | The host reserves slots with `record_tool_call(count)` or installs the Pydantic AI hook below |
+| `max_run_duration` | Seconds from creation. Checked on operations and exit. Chat and embeddings also cap their HTTP deadline to the remaining time. |
+
+Use PostgreSQL for concurrent reservations. SQLite does not provide equivalent row locks. `run.usage()` reports attempts, prompt and completion tokens, successful cost (provider usage or catalog estimate) and unresolved amounts in `reserved_usd`. A failed attempt can retain its full worst-case reservation. The existing profile budget rules also apply to run budgets, including the requirement for known bounded prices. Keep provider-side limits in place.
+
+After checking ownership, call `cancel_run(run.pk)` or use the admin action. Cancellation is cooperative. An already started network request, transcription or local tool may finish. Close an interrupted stream. Check the final status before committing an operation that depends on a complete answer. A killed worker can leave a running row. Cancel it after confirming the worker is gone and inspect any pending reservations.
+
+### Pydantic AI agent with tools
+
+```python
+from pydantic_ai import Agent
+from django_openrouter import agent_run
+from django_openrouter.integrations.pydantic_ai import OpenRouterProfileModel, run_hooks
+
+agent = Agent(OpenRouterProfileModel("chat"), capabilities=[run_hooks()])
+
+@agent.tool_plain
+def office_hours() -> str:
+    return "Monday through Friday, 09:00 to 17:00 UTC"
+
+with agent_run("chat", feature="hours", harness="pydantic-ai") as run:
+    result = agent.run_sync("When is the office open?")
+print(result.output, run.usage())
+```
+
+`preferred_model="vendor/model"` on the adapter reorders configured models only. The optional hook reserves a slot before each tool execution and requires a run scope. Do not count those calls a second time manually. For all-or-none admission of a custom parallel batch, call `record_tool_call(count)` once before dispatching it.
+
+### Model requirements and diagnostics
+
+Set `min_context_length` and a JSON list in `required_capabilities`. Accepted entries are `tools`, `parallel_tool_calls`, `structured_outputs`, `vision`, `streaming` and `reasoning`. Every fallback must have the requested catalog declarations or positive probe results. Missing declarations without a positive check fail closed. Empty requirements preserve existing behavior. Keep the global streaming switch enabled for streaming calls.
+
+To verify a model, create a dedicated active chat profile with a single model and no required capabilities. In Usage profiles select that profile and run **Test one single-model profile**. This sends up to six billable calls plus retries using synthetic inputs. It checks text, returned cost, a tool call and its follow-up, two parallel calls, JSON schema and streaming. Re-run after model changes. Catalog declarations still count independently of probe results.
+
+## Embeddings
+
+Fetch the catalog with `python manage.py sync_models --embeddings`. Regular sync preserves existing embedding rows. Create a profile of kind Embedding, choose its primary model, and optionally set `max_embedding_inputs`, `max_embedding_chars` (total per batch) and `embedding_dimensions`.
+
+```python
+from django_openrouter import embed
+
+batch = embed("vectors", ["first document", "second document"])
+print(batch.model_used, len(batch.vectors[0]), batch.cost_usd)
+```
+
+Use `await aembed(...)` in async code. Both accept one string or a batch, and optional `model=` and `dimensions=`. Vectors are returned in input order. The client rejects incomplete batches, duplicate indices, non-finite values, mismatched dimensions, unexpected models and missing token usage. Budgeted requests reserve a full context per input. Embedding calls do not automatically switch models or retry. Store the model identifier and dimensionality with your index and rebuild it when the vector space changes.
+
+## External harness gateway
+
+For a server-side client that speaks OpenAI Chat Completions, mount a Django view explicitly. The app supplies a bearer-token resolver. Give each service a distinct revocable credential over TLS. Keep provider keys, model routing and limits in Django.
+
+```python
+from django.urls import path
+from django_openrouter.gateway import GatewayGrant, chat_completions
+
+def authorize(token):
+    account = lookup_active_service_credential(token)  # Host application
+    if account is None:
+        return None
+    return GatewayGrant(profile=account.profile_slug, username=account.audit_name)
+
+urlpatterns = [path("v1/chat/completions", chat_completions(authorize))]
+```
+
+Set the client base URL to the mounted `/v1`, set its model to the granted **profile slug**, and supply the service credential as its API key. Use Chat Completions mode for LangChain, OpenAI Agents SDK, Pi or OpenCode clients that support a custom endpoint. Disable client retries or account for them separately. Only text messages, function tools, JSON response settings, sampling options and SSE chat completions are supported. Responses API, model discovery, image inputs and provider-specific options are outside this subset.
+
+By default each HTTP request creates a run. For a multi-call task the host can mint a short-lived credential scoped to an existing run, returning `GatewayGrant(profile, username, run_id=...)`. The host must authorize the run and keep it open. The gateway checks the profile, username and active state. A client cannot submit its own run ID or redirect requests to another profile. The gateway reserves one tool slot per proposed function call before forwarding the batch. The remote harness decides which tools to execute and must enforce its own permissions. Enforce request size, concurrency and rate limits at the service boundary. Stream errors after headers arrive are delivered as SSE error events without a success marker.
+
 ## Pydantic AI
 
 Optional. `pip install "django-openrouter[pydantic-ai]"` installs `pydantic-ai-slim` 2.64 or newer, not the `pydantic-ai` meta-package. That meta-package depends on `pydantic-ai-slim[openai]`, which requires `openai>=3.31` and conflicts with a project pinned to `openai<2`. `OpenRouterProfileModel` does not import the OpenAI SDK, so the extra does not pull `openai`. Importing `django_openrouter` does not import Pydantic AI; the adapter lives at `django_openrouter.integrations.pydantic_ai` and raises `ImportError` with that install hint if the extra is missing.

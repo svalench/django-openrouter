@@ -15,6 +15,9 @@ class Command(BaseCommand):
 
     def add_arguments(self, parser: ArgumentParser) -> None:
         parser.add_argument(
+            "--embeddings", action="store_true", help=_("Include the embedding model catalog.")
+        )
+        parser.add_argument(
             "--api-key",
             dest="api_key",
             default=None,
@@ -25,7 +28,11 @@ class Command(BaseCommand):
         api_key = options.get("api_key")
         key = str(api_key) if api_key else None
         try:
-            summary = sync_openrouter_models(api_key=key)
+            summary = (
+                sync_openrouter_models(api_key=key, include_embeddings=True)
+                if options.get("embeddings")
+                else sync_openrouter_models(api_key=key)
+            )
         except (OpenRouterError, OSError) as exc:
             raise CommandError(str(exc)) from exc
         self.stdout.write(

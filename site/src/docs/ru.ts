@@ -4,7 +4,7 @@ export const ru: DocsContent = {
   meta: {
     name: 'django-openrouter',
     tagline: 'OpenRouter для Django — модели, профили, бюджеты и логи через админку',
-    version: '0.7.1',
+    version: '0.8.0',
     github: 'https://github.com/svalench/django-openrouter',
     pypi: 'https://pypi.org/project/django-openrouter/',
   },
@@ -375,6 +375,7 @@ async for chunk in astream("chat", messages=[{"role": "user", "content": "Hello"
       title: 'Pydantic AI',
       lead: 'Необязательный адаптер: агент Pydantic AI ходит в OpenRouter через профиль использования. Цепочка моделей, бюджеты, лимиты, kill switch и журнал запросов остаются в django-openrouter.',
       blocks: [
+        { type: 'callout', kind: 'info', text: "После обновления до 0.8.0 выполните `python manage.py migrate django_openrouter`. Объединяйте запросы в одну задачу через `agent_run` или `aagent_run`. Задайте лимиты в админке и подключите `run_hooks()` для учёта вызовов инструментов. Для загрузки моделей эмбеддингов используйте `sync_models --embeddings`." },
         {
           type: 'p',
           text: 'Дополнительная зависимость: `pip install "django-openrouter[pydantic-ai]"`. Ставится `pydantic-ai-slim` 2.64+, а не метапакет `pydantic-ai`. Адаптер не импортирует SDK OpenAI, поэтому extra не тянет `openai` и ставится рядом с проектом, где зафиксирован `openai<2`. Импорт `django_openrouter` не тянет Pydantic AI. Класс — `django_openrouter.integrations.pydantic_ai.OpenRouterProfileModel`. Без extra этот импорт поднимает `ImportError` и подсказывает команду установки.',

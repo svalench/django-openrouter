@@ -4,7 +4,7 @@ export const ja: DocsContent = {
   meta: {
     name: 'django-openrouter',
     tagline: 'OpenRouter for Django — モデル・プロファイル・予算・ログを管理画面から運用',
-    version: '0.7.1',
+    version: '0.8.0',
     github: 'https://github.com/svalench/django-openrouter',
     pypi: 'https://pypi.org/project/django-openrouter/',
   },
@@ -375,6 +375,7 @@ async for chunk in astream("chat", messages=[{"role": "user", "content": "Hello"
       title: 'Pydantic AI',
       lead: '任意のアダプタです。Pydantic AI のエージェントは利用プロファイル経由で OpenRouter を呼びます。モデル列、予算、レート制限、キルスイッチ、リクエストログは django-openrouter 側に残ります。',
       blocks: [
+        { type: 'callout', kind: 'info', text: "0.8.0 に更新後、`python manage.py migrate django_openrouter` を実行してください。`agent_run` または `aagent_run` でリクエストをまとめ、管理画面でタスクごとの上限を設定します。`run_hooks()` でツール呼び出しを記録できます。埋め込みモデルの取得には `sync_models --embeddings` を使います。" },
         {
           type: 'p',
           text: '追加依存を入れます: `pip install "django-openrouter[pydantic-ai]"`。入るのは `pydantic-ai-slim` 2.64+ で、メタパッケージ `pydantic-ai` ではありません。アダプタは OpenAI SDK を import しないので、extra は `openai` を引かず、`openai<2` に固定したプロジェクトとも解決できます。`django_openrouter` の import は Pydantic AI を読み込みません。クラスは `django_openrouter.integrations.pydantic_ai.OpenRouterProfileModel` です。extra が無いとその import は `ImportError` になり、インストールコマンドを示します。',
