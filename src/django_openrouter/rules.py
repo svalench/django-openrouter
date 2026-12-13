@@ -156,10 +156,13 @@ def reserve_request(
             profile.budget_usd_per_month,
         )
     )
-    if not has_limits:
+    from .runs import budgeted_run, current_run, reserve_attempt
+
+    active = current_run()
+    if not has_limits and active is None:
         return None
     has_budget = profile.budget_usd_per_day is not None or profile.budget_usd_per_month is not None
-    if has_budget:
+    if has_budget or budgeted_run():
         cost = (
             estimated_cost
             if estimated_cost is not None
@@ -170,16 +173,25 @@ def reserve_request(
     with transaction.atomic():
         locked = UsageProfile.objects.select_for_update().get(pk=profile.pk)
         check_limits(locked)
-        day, month = locked.usage_summary()
-        if locked.budget_usd_per_day is not None and (
-            day.total_cost + cost > locked.budget_usd_per_day
-        ):
-            raise BudgetExceeded(_("Insufficient daily budget for a conservative reservation."))
-        if locked.budget_usd_per_month is not None and (
-            month.total_cost + cost > locked.budget_usd_per_month
-        ):
-            raise BudgetExceeded(_("Insufficient monthly budget for a conservative reservation."))
+        if locked.budget_usd_per_day is not None or locked.budget_usd_per_month is not None:
+            if not has_budget:
+                raise ConfigurationError("Profile budget changed. Restart the call.")
+            day, month = locked.usage_summary()
+            if locked.budget_usd_per_day is not None and (
+                day.total_cost + cost > locked.budget_usd_per_day
+            ):
+                raise BudgetExceeded(
+                    _("Insufficient daily budget for a conservative reservation.")
+                )
+            if locked.budget_usd_per_month is not None and (
+                month.total_cost + cost > locked.budget_usd_per_month
+            ):
+                raise BudgetExceeded(
+                    _("Insufficient monthly budget for a conservative reservation.")
+                )
+        run = reserve_attempt(cost) if active else None
         return RequestLog.objects.create(
+            run=run,
             profile=locked,
             model=model,
             status_code=0,
@@ -261,6 +273,13 @@ def assert_model_allowed(profile: UsageProfile, model: OpenRouterModel) -> None:
             _("Profile %(name)r allows only free models; %(model_id)r is not free.")
             % {"name": profile.name, "model_id": model.model_id}
         )
+    from .capabilities import missing_features
+
+    missing = missing_features(profile, model)
+    if missing:
+        raise ModelDisabled(f"Missing model requirements: {', '.join(missing)}")
+    if (profile.kind == ProfileKind.EMBEDDING) != model.is_embedding:
+        raise ModelDisabled("Embedding models require a dedicated embedding profile.")
     if profile.kind == ProfileKind.TRANSCRIPTION and not model.is_transcription:
         raise ModelDisabled(
             _("Profile %(name)r only allows transcription models; %(model_id)r is not one.")

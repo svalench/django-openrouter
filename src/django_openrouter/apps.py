@@ -17,6 +17,9 @@ class DjangoOpenRouterConfig(AppConfig):
 
         from django_openrouter import signals as _signals  # noqa: F401
         from django_openrouter import tracing as _tracing  # noqa: F401
+        if self.apps is None or not self.apps.is_installed("django.contrib.admin"):
+            return
+
         from django_openrouter.admin import OpenRouterAutocompleteJsonView
 
         def autocomplete_view(request: HttpRequest) -> HttpResponseBase:

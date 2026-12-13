@@ -29,6 +29,10 @@ class RateLimitExceeded(OpenRouterError):
     """Исчерпан лимит запросов профиля за день или месяц."""
 
 
+class RunCancelled(OpenRouterError):
+    """A cancelled or already completed run cannot start new work."""
+
+
 class UnsupportedAudioFormat(OpenRouterError):
     """Формат аудио не из списка, который принимает транскрипция OpenRouter."""
 

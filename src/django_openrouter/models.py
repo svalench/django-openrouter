@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
@@ -22,8 +23,9 @@ Period = Literal["day", "month"]
 
 
 class ProfileKind(models.TextChoices):
-    """Назначение профиля: чат или речь-в-текст."""
+    """Provider endpoint selected by the profile."""
 
+    EMBEDDING = "embedding", _("Embedding")
     CHAT = "chat", _("Chat")
     TRANSCRIPTION = "transcription", _("Transcription")
 
@@ -74,6 +76,7 @@ class OpenRouterModel(models.Model):
         blank=True,
         help_text=_("Per-token prices: prompt, completion, optional request/image."),
     )
+    verified_capabilities = models.JSONField(default=list, blank=True)
     supported_parameters = models.JSONField(default=list, blank=True)
     modality = models.CharField(max_length=64, blank=True)
     output_modalities = models.JSONField(
@@ -129,6 +132,12 @@ class OpenRouterModel(models.Model):
 
     def __str__(self) -> str:
         return self.model_id
+
+    @property
+    def is_embedding(self) -> bool:
+        return "embedding" in (self.modality or "") or "embedding" in (
+            self.output_modalities or []
+        )
 
     @property
     def is_transcription(self) -> bool:
@@ -223,6 +232,31 @@ class UsageProfile(models.Model):
             "Blank uses the global total timeout, or no deadline if that is also blank."
         ),
     )
+    max_run_requests = models.PositiveIntegerField(null=True, blank=True)
+    max_run_attempts = models.PositiveIntegerField(null=True, blank=True)
+    max_run_tokens = models.PositiveIntegerField(null=True, blank=True)
+    max_run_duration = models.PositiveIntegerField(
+        null=True, blank=True, validators=[MinValueValidator(1)]
+    )
+    max_run_cost_usd = models.DecimalField(
+        max_digits=16,
+        decimal_places=10,
+        null=True,
+        blank=True,
+        validators=[MinValueValidator(Decimal("0"))],
+    )
+    max_tool_calls = models.PositiveIntegerField(null=True, blank=True)
+    required_capabilities = models.JSONField(
+        default=list,
+        blank=True,
+        help_text=_('List of required features, e.g. ["tools", "streaming"].'),
+    )
+    min_context_length = models.PositiveIntegerField(null=True, blank=True)
+    max_embedding_inputs = models.PositiveIntegerField(null=True, blank=True)
+    max_embedding_chars = models.PositiveIntegerField(null=True, blank=True)
+    embedding_dimensions = models.PositiveIntegerField(
+        null=True, blank=True, validators=[MinValueValidator(1)]
+    )
     max_requests_per_day = models.PositiveIntegerField(null=True, blank=True)
     max_requests_per_month = models.PositiveIntegerField(null=True, blank=True)
     budget_usd_per_day = models.DecimalField(
@@ -253,6 +287,9 @@ class UsageProfile(models.Model):
 
     def clean(self) -> None:
         super().clean()
+        from django_openrouter.capabilities import validate_features
+
+        validate_features(self.required_capabilities)
         if self.language:
             normalized = self.language.strip().lower()
             if len(normalized) != 2 or not normalized.isalpha():
@@ -517,8 +554,52 @@ class OpenRouterSettings(models.Model):
                 )
 
 
+class AgentRun(models.Model):
+    """One user task. RequestLog rows are the source of truth for all attempts."""
+
+    class Status(models.TextChoices):
+        RUNNING = "running", _("Running")
+        SUCCEEDED = "succeeded", _("Succeeded")
+        FAILED = "failed", _("Failed")
+        CANCELLED = "cancelled", _("Cancelled")
+        LIMITED = "limited", _("Limited")
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    profile = models.ForeignKey(UsageProfile, null=True, on_delete=models.SET_NULL)
+    session_id = models.CharField(max_length=255, blank=True, db_index=True)
+    username = models.CharField(max_length=150)
+    feature = models.CharField(max_length=100, blank=True)
+    harness = models.CharField(max_length=100, blank=True)
+    status = models.CharField(max_length=16, choices=Status.choices, default=Status.RUNNING)
+    reason = models.CharField(max_length=100, blank=True)
+    started_at = models.DateTimeField(default=timezone.now)
+    finished_at = models.DateTimeField(null=True, blank=True)
+    deadline = models.DateTimeField(null=True, blank=True)
+    requests = models.PositiveIntegerField(default=0)
+    tool_calls = models.PositiveIntegerField(default=0)
+
+    class Meta:
+        ordering = ["-started_at"]
+
+    def __str__(self) -> str:
+        return f"{self.feature or self.harness or 'Run'} {self.pk}"
+
+    def usage(self) -> dict[str, Any]:
+        return RequestLog.objects.filter(run=self).aggregate(
+            attempts=Count("pk"),
+            prompt_tokens=Sum("prompt_tokens", default=0),
+            completion_tokens=Sum("completion_tokens", default=0),
+            reserved_usd=Sum("cost_usd", filter=~Q(status_code=200), default=0),
+            cost_usd=Sum("cost_usd", filter=Q(status_code=200), default=0),
+        )
+
+
 class RequestLog(models.Model):
     """Лог каждого HTTP-вызова (включая неуспешные попытки и fallback)."""
+
+    run = models.ForeignKey(
+        AgentRun, null=True, blank=True, on_delete=models.SET_NULL, related_name="attempts"
+    )
 
     profile = models.ForeignKey(
         UsageProfile,
@@ -636,7 +717,9 @@ def _model_matches_profile_kind(profile: UsageProfile, model: OpenRouterModel) -
     """Чат-профиль не принимает STT-модели, и наоборот."""
     if profile.kind == ProfileKind.TRANSCRIPTION:
         return model.is_transcription
-    return not model.is_transcription
+    if profile.kind == ProfileKind.EMBEDDING:
+        return model.is_embedding
+    return not model.is_transcription and not model.is_embedding
 
 
 def transcription_model_q() -> Q:

@@ -301,6 +301,7 @@ def sync_openrouter_models(
     api_key: str | None = None,
     timeout: float | None = None,
     enrich_stats: bool = False,
+    include_embeddings: bool = False,
 ) -> SyncSummary:
     """
     Upsert каталога. Существующие строки не удаляются.
@@ -325,6 +326,20 @@ def sync_openrouter_models(
             http, url, headers, params={"output_modalities": "transcription"}
         )
         remote = _merge_catalogs(chat_items, transcription_items)
+        if include_embeddings:
+            embeddings = _fetch_model_list(http, f"{base_url}/embeddings/models", headers)
+            if not embeddings or any(not item.get("id") for item in embeddings):
+                raise ConfigurationError("Invalid embedding catalog.")
+            for item in embeddings:
+                remote.append(
+                    {
+                        **item,
+                        "architecture": {
+                            "modality": "text->embedding",
+                            "output_modalities": ["embedding"],
+                        },
+                    }
+                )
 
         created = 0
         updated = 0
@@ -347,11 +362,12 @@ def sync_openrouter_models(
                     updated += 1
             deactivated = 0
             if seen_ids:
-                deactivated = (
-                    OpenRouterModel.objects.exclude(model_id__in=seen_ids)
-                    .filter(is_active=True)
-                    .update(is_active=False, last_synced_at=timezone.now())
+                missing = OpenRouterModel.objects.exclude(model_id__in=seen_ids).filter(
+                    is_active=True
                 )
+                if not include_embeddings:
+                    missing = missing.exclude(modality__contains="embedding")
+                deactivated = missing.update(is_active=False, last_synced_at=timezone.now())
         if enrich_stats:
             _enrich_endpoint_stats(
                 headers=headers,

@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.8.0 — 2026-12-13
+
+One migration adds opt-in agent runs, model requirements and embedding profiles. Existing chat and transcription callers can keep using their current API.
+
+- Start Django workers without installing Django admin.
+- Group model requests, retries, fallbacks and tool counts under one run. Review successful costs and outstanding reservations separately in Django admin.
+- Set run limits for USD, requests, attempts, reported tokens, tool calls and elapsed seconds. Cancel a run before its next operation.
+- Use Pydantic AI with a preferred model from the configured chain and optional tool execution hooks. Includes compatibility with both static and instance instruction helpers in Pydantic AI.
+- Filter incompatible fallback models. Check a single-model profile with explicit, billable synthetic probes in admin.
+- Batch text embeddings with model, index, dimension and usage checks. Fetch the embedding catalog with `sync_models --embeddings`.
+- Mount an optional, bearer-authorized Chat Completions endpoint for external harnesses. Supports text, function tools and streaming. The host provides token validation and controls profile access.
+
+Apply `0013_agent_runs_and_embeddings` before restarting workers.
+
 ## 0.7.1 — 2026-10-31
 
 The Pydantic AI extra no longer pulls the OpenAI SDK. No migrations.

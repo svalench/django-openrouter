@@ -4,7 +4,7 @@ export const zh: DocsContent = {
   meta: {
     name: 'django-openrouter',
     tagline: '面向 Django 的 OpenRouter — 通过管理后台管理模型、用量配置、预算和请求日志',
-    version: '0.7.1',
+    version: '0.8.0',
     github: 'https://github.com/svalench/django-openrouter',
     pypi: 'https://pypi.org/project/django-openrouter/',
   },
@@ -375,6 +375,7 @@ async for chunk in astream("chat", messages=[{"role": "user", "content": "Hello"
       title: 'Pydantic AI',
       lead: '可选适配器：Pydantic AI 代理通过使用配置档调用 OpenRouter。模型链、预算、速率限制、总开关和请求日志仍留在 django-openrouter。',
       blocks: [
+        { type: 'callout', kind: 'info', text: "升级到 0.8.0 后，请运行 `python manage.py migrate django_openrouter`。使用 `agent_run` 或 `aagent_run` 将请求归入同一任务，并在管理后台设置任务限额。使用 `run_hooks()` 统计工具调用。运行 `sync_models --embeddings` 获取嵌入模型。" },
         {
           type: 'p',
           text: '安装可选依赖：`pip install "django-openrouter[pydantic-ai]"`。安装的是 `pydantic-ai-slim` 2.64+，不是元包 `pydantic-ai`。适配器不导入 OpenAI SDK，因此该 extra 不会拉取 `openai`，也能与固定在 `openai<2` 的项目一起解析。导入 `django_openrouter` 不会导入 Pydantic AI。类是 `django_openrouter.integrations.pydantic_ai.OpenRouterProfileModel`。没有该 extra 时，这个导入会抛出 `ImportError` 并给出安装命令。',

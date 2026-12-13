@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-__version__ = "0.7.1"
+__version__ = "0.8.0"
 default_app_config = "django_openrouter.apps.DjangoOpenRouterConfig"
 
 if TYPE_CHECKING:
@@ -54,21 +54,40 @@ if TYPE_CHECKING:
         transcribe as transcribe,
     )
 
+    from .embeddings import EmbeddingResult as EmbeddingResult
+    from .embeddings import aembed as aembed
+    from .embeddings import embed as embed
+    from .runs import aagent_run as aagent_run
+    from .runs import agent_run as agent_run
+    from .runs import arecord_tool_call as arecord_tool_call
+    from .runs import cancel_run as cancel_run
+    from .runs import current_run as current_run
+    from .runs import record_tool_call as record_tool_call
+
 __all__ = [
     "AsyncOpenRouterClient",
     "ChatChunk",
     "ChatResult",
+    "EmbeddingResult",
     "GeneratedImage",
     "OpenRouterClient",
     "OpenRouterTimeout",
     "TranscriptionResult",
     "__version__",
+    "aagent_run",
     "achat",
+    "aembed",
     "agenerate_image",
+    "agent_run",
+    "arecord_tool_call",
     "astream",
     "atranscribe",
+    "cancel_run",
     "chat",
+    "current_run",
+    "embed",
     "generate_image",
+    "record_tool_call",
     "stream",
     "transcribe",
 ]
@@ -79,6 +98,21 @@ _EXPORTS = frozenset(__all__) - {"__version__"}
 def __getattr__(name: str) -> Any:
     # Ленивый импорт, чтобы версия пакета читалась без django.setup().
     if name in _EXPORTS:
+        if name in {
+            "agent_run",
+            "aagent_run",
+            "current_run",
+            "cancel_run",
+            "record_tool_call",
+            "arecord_tool_call",
+        }:
+            from . import runs
+
+            return getattr(runs, name)
+        if name in {"embed", "aembed", "EmbeddingResult"}:
+            from . import embeddings
+
+            return getattr(embeddings, name)
         from django_openrouter import client as client_module
 
         mapping = {

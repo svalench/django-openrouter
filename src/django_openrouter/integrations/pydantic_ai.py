@@ -88,6 +88,7 @@ class OpenRouterProfileModel(Model):
         self,
         profile: str | None = None,
         *,
+        preferred_model: str | None = None,
         settings: ModelSettings | None = None,
         model_profile: ModelProfileSpec | None = None,
     ) -> None:
@@ -95,6 +96,7 @@ class OpenRouterProfileModel(Model):
             raise TypeError("profile must be a usage-profile slug or None")
         if isinstance(profile, str) and not profile.strip():
             raise ValueError("profile slug must not be empty")
+        self.preferred_model = preferred_model
         self.usage_profile = profile
         super().__init__(settings=settings, profile=model_profile)
 
@@ -134,13 +136,15 @@ class OpenRouterProfileModel(Model):
             model_settings, model_request_parameters = self.prepare_request(
                 model_settings, model_request_parameters
             )
-            payload = _map_messages(messages, model_request_parameters)
+            payload = _map_messages(self, messages, model_request_parameters)
             prepared = await _prepare_on_db_thread(
                 self.usage_profile, model_settings, model_request_parameters
             )
             from django_openrouter.client import AsyncOpenRouterClient
 
             prepared.overrides.update(_grouping_overrides(messages))
+            if self.preferred_model:
+                prepared.overrides["model"] = self.preferred_model
             result = await AsyncOpenRouterClient(self.usage_profile).chat(
                 payload, **prepared.overrides
             )
@@ -162,13 +166,15 @@ class OpenRouterProfileModel(Model):
             model_settings, model_request_parameters = self.prepare_request(
                 model_settings, model_request_parameters
             )
-            payload = _map_messages(messages, model_request_parameters)
+            payload = _map_messages(self, messages, model_request_parameters)
             prepared = await _prepare_on_db_thread(
                 self.usage_profile, model_settings, model_request_parameters
             )
             from django_openrouter.client import AsyncOpenRouterClient
 
             prepared.overrides.update(_grouping_overrides(messages))
+            if self.preferred_model:
+                prepared.overrides["model"] = self.preferred_model
             chunks = AsyncOpenRouterClient(self.usage_profile).stream(
                 payload, **prepared.overrides
             )
@@ -493,6 +499,7 @@ def _reasoning_body(thinking: ThinkingLevel) -> dict[str, Any]:
 
 
 def _map_messages(
+    model: Model,
     messages: Sequence[ModelMessage],
     params: ModelRequestParameters,
 ) -> list[dict[str, Any]]:
@@ -508,7 +515,7 @@ def _map_messages(
             raise UserError(
                 f"OpenRouterProfileModel cannot send {type(message).__name__} to chat completions."
             )
-    instruction_parts = Model._get_instruction_parts(messages, params) or []
+    instruction_parts = model._get_instruction_parts(messages, params) or []
     if instruction_parts:
         index = 0
         while index < len(mapped) and mapped[index].get("role") == "system":
@@ -724,3 +731,19 @@ def _finish_reason(value: object) -> FinishReason | None:
     if not isinstance(value, str):
         return None
     return _FINISH_REASONS.get(value)
+
+
+def run_hooks() -> Any:
+    """Pass in Agent(capabilities=[run_hooks()]) to reserve tool slots before execution."""
+    from pydantic_ai.capabilities.hooks import Hooks
+
+    from django_openrouter.runs import arecord_tool_call
+
+    hooks: Hooks[Any] = Hooks()
+
+    @hooks.on.before_tool_execute
+    async def count_tool(ctx: Any, /, *, call: Any, tool_def: Any, args: Any) -> Any:
+        await arecord_tool_call()
+        return args
+
+    return hooks

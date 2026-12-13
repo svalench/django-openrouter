@@ -214,3 +214,35 @@ def test_limit_check_locks_profile_without_model_join(
     assert all("JOIN" not in sql for sql in profile_reads)
     if connection.features.has_select_for_update:
         assert all("FOR UPDATE" in sql for sql in profile_reads)
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.skipif(connection.vendor != "postgresql", reason="Requires PostgreSQL row locks")
+def test_concurrent_run_reservations(profile: UsageProfile, paid_model: OpenRouterModel) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    from django_openrouter.models import AgentRun
+    from django_openrouter.runs import bind_run
+
+    profile.max_run_cost_usd = Decimal("3.0000000000")
+    profile.save()
+    run = AgentRun.objects.create(profile=profile, username="owner")
+    ready = Barrier(2, timeout=10)
+
+    def attempt() -> bool:
+        try:
+            with bind_run(run.pk, profile=profile.name, username="owner"):
+                ready.wait()
+                reserve_request(profile, paid_model)
+                return True
+        except BudgetExceeded:
+            return False
+        finally:
+            connection.close()
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        futures = [pool.submit(attempt) for _ in range(2)]
+        assert sorted(f.result(timeout=15) for f in futures) == [False, True]
+    assert run.usage()["reserved_usd"] == 3
+    assert run.attempts.count() == 1
